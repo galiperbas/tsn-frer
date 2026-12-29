@@ -1,195 +1,123 @@
-# Link failure in an avionics TSN: FRER vs. reactive rescheduling
+# Video delivery during a link failure in an avionics TSN
 
-**OMNeT++ 6.4 · INET 4.7 · C++ · IEEE 802.1Qbv / 802.1CB / 802.1Qcc**
+**OMNeT++ 6.4.0 · INET 4.7.0 · C++ · Python · IEEE 802.1CB FRER · IEEE 802.1Qbv**
 
-A video stream crosses a real avionics Time-Sensitive Network, and one link fails.
-This project compares two ways to recover from the failure:
+Can a camera keep delivering packets while a central controller rebuilds the network schedule? In this simulation, the monitor received **1,250 of 1,250 packets with FRER** and **812 of 1,250 with reactive recovery alone**. Both runs disabled the same link at 100 ms.
 
-- **FRER (802.1CB):** the video is sent over two link-disjoint paths from the start.
-- **Reactive CNC:** after the failure, a central controller computes new routes and new Qbv gate schedules.
+[Turkish report](docs/report_tr.pdf) · [C++ controller](inet/src/inet/linklayer/configurator/gatescheduling/common/ReactiveGateScheduleConfigurator.cc) · [Scenarios](inet/showcases/tsn/framereplication/avionics/omnetpp.ini) · [Media](docs/media/) · [Check the results](#check-the-results)
 
-The controller's computation time is **measured, not assumed**. The simulation deploys the new schedule only after the computation has really finished.
+![Cumulative arrivals at the monitor. After the failure at 100 ms the reactive curve stays flat for 175.6 ms. The FRER curve continues at the original rate.](video-arrivals.svg)
 
-![Side-by-side receiver video at the moment of the link failure](docs/media/frer_comparison.gif)
+The flat section shows when the monitor stopped receiving packets. Once the reactive schedule took effect, packets arrived at the original rate again. The 438 missing packets were never retransmitted.
 
-*Left: no FRER, so the picture is lost for the duration of the CNC computation. Right: with FRER, the second copy keeps arriving. [Full video](docs/media/frer_comparison.mp4)*
+## Experiment
 
-## Results
+The [ECRTS 2025 industrial case study](https://doi.org/10.4230/LIPIcs.ECRTS.2025.22) supplies 241 periodic streams across 15 end stations and five switches. I added a camera and monitor to the simulation. The camera sends a 1,200-byte UDP payload every 400 µs (24 Mb/s of application data). All links run at 1 Gb/s.
 
-The link SW2–SW1 fails at t = 0.1 s. It carries the video and 51 other flows.
-
-| | Reactive CNC (no FRER) | FRER |
+| Video route | Path | Active before failure |
 |---|---|---|
-| Video outage | **175.6 ms** | **none** |
-| Video packets lost | 438 of 1250 (35 %) | 0 |
-| CNC computation time (wall-clock) | 170.3 ms | 179.4 ms |
-| Other 51 affected flows, mean outage | 175.9 ms | 182.3 ms |
-| 190 unaffected flows | no outage | no outage |
-| Flows rejected / deadline misses after recovery | 0 / 0 | 0 / 0 |
-| Cost | none | +25.1 Mbps on each of the 2 backup links (0.40 % of total traffic) |
+| Primary | Camera → SW2 → **SW1** → SW4 → Monitor | Both scenarios |
+| Redundant | Camera → SW2 → **SW3** → SW4 → Monitor | FRER scenario only |
 
-- **The outage is the computation time.** Over four runs, outage minus computation was 0.4–5.3 ms, which is the wait for the next 6.4 ms gate cycle boundary.
-- **Qbv scheduling dominates the computation** (104–127 ms of ~170–220 ms). Over 30 repetitions the computation took 173.5 ms at minimum, 199.1 ms median and 359.3 ms at maximum.
-- **The effect on picture quality was measured on a real H.264 video.** When the 175.6 ms loss hits a key frame (GOP 2 s), 41 frames are corrupted and the picture is disturbed for about 1.7 s. With intra-only coding, only 3 frames are corrupted.
-- **Healthy network:** mean end-to-end latency 26.1 µs, maximum 59.9 µs. The video has a constant 40.6 µs latency (zero jitter, no-wait Qbv windows).
+At 100 ms, the scenario disables SW2 → SW1. In the FRER run, SW2 sends copies over both branches from the start and SW4 removes duplicates. The camera and monitor access links are shared. A failure on either shared link would interrupt both copies.
 
-<p align="center">
-  <img src="docs/figures/topology.png" width="48%" alt="Network topology with the two video paths">
-  <img src="docs/figures/outage_vs_computation.png" width="48%" alt="Outage vs measured CNC computation time">
-</p>
-<p align="center">
-  <img src="docs/figures/computation_phases.png" width="48%" alt="CNC computation time by phase">
-  <img src="docs/figures/video_psnr.png" width="48%" alt="Per-frame PSNR of the received video">
-</p>
+### Results from two 0.5 s runs
 
-## What was built
+| Receiver or controller metric | Reactive | FRER for video + reactive recovery for other streams |
+|---|---:|---:|
+| Longest interval between video arrivals | 175.6 ms | 0.4 ms (normal cadence) |
+| Missing video packets | 438 (35.04%) | 0 (0%) |
+| Measured controller computation | 170.3 ms | 179.4 ms |
+| New schedule active at simulation time | 275.2 ms | 281.6 ms |
+| Mean interruption of the other 51 affected streams | 175.9 ms | 182.3 ms |
+| Rejected streams | 0 | 0 |
 
-**`ReactiveGateScheduleConfigurator`**: a CNC model for runtime TSN reconfiguration, derived from INET's `EagerGateScheduleConfigurator`.
+**The trade-off.** Protecting the camera added about 25.1 Mb/s on each of SW2 → SW3 and SW3 → SW4. Each 6.4 ms cycle carries 16 video packets, so those two links require 32 extra transmission windows in total. The other 51 affected streams still depend on controller recovery.
 
-- **Trigger:** a parameter change at the moment of the failure (from `ScenarioManager`).
-- **Recompute:** finds the single-path flows that used the failed link and computes shortest paths on the remaining topology. The Qbv placement for these flows is redone with a **zero-wait** check over the whole gate cycle; a flow that cannot be placed without waiting is rejected. Flows that did not use the link keep their windows, so they see no disturbance.
-- **Measured computation time:** wall-clock time is measured with `std::chrono` for each phase (topology, routing, Qbv scheduling).
-- **Deployment:** after that much simulated time, at the next gate cycle boundary. Forwarding tables and GCLs are updated, talkers are re-phased, and stale queued frames are dropped.
-- **FRER flows** are left untouched; the surviving copy keeps arriving.
+**Timing matters.** The 175.6 ms value spans the last arrival before failure and the first arrival afterwards. The controller finished computing at 270.3 ms and deployed at the next cycle boundary, 275.2 ms. The two measurements use different start and end events. The loss percentage depends on the observation window.
 
-**Problems found in INET 4.7.0 and fixed in the subclass:**
+## Check the results
 
-- **Overlaps across the cycle boundary.** The overlap check compared absolute times, so windows that wrap around the cycle could collide. It is now cyclic (modulo the gate cycle).
-- **Results differed between Windows and Linux.** Flows were sorted by priority only, with an unstable sort. Sorting by priority, then period, then name makes the result platform-independent.
-- **FRER shared link reserved twice.** The link the two FRER paths share was reserved once per path, which shifted the second path by one frame time. A single window is now used on the shared hop.
-- **Routes overwritten by learning.** New forwarding entries could be overwritten by MAC learning; they are now written as manual entries.
-- **Gate cycle restarted at runtime.** A GCL change made `PeriodicGate` restart its cycle; deployment is now aligned to the global cycle.
-
-**Tooling:**
-
-- **`convert.py`:** turns the ECRTS 2025 data set into INET network and stream configuration files.
-- **`analyze_avionics.py`:** reports latency, outage, jitter and loss from the result files.
-- **`video/`:** EvalVid-style trace-driven video evaluation and the comparison video.
-
-## Network and scenarios
-
-The network is the **ECRTS 2025 Industrial Challenge** data set (Thales): 5 switches, 15 end stations, 8 switch-to-switch links at 1 Gbps, and 241 periodic streams with periods of 200 µs–6.4 ms.
-
-A camera (on SW2) to monitor (on SW4) video stream was added: 1264 B frames every 400 µs, about 25 Mbps.
-
-- Primary path P1: camera–SW2–SW1–SW4–monitor
-- FRER path P2: camera–SW2–SW3–SW4–monitor
-
-All streams are scheduled with Qbv on a 6.4 ms gate cycle.
-
-| Config | Description |
-|---|---|
-| `Healthy` | No failure; reference latency and deadlines |
-| `Reactive` | SW2–SW1 fails at 0.1 s; the CNC computes and deploys new routes and GCLs |
-| `FrerReactive` | Same failure; the video uses FRER, the other affected flows are handled reactively |
-| `ReconfigNoFault` | Validation: redeploying a schedule without a failure must not disturb any traffic |
-| `Timing` | The computation is repeated 30 times to report its distribution |
-
-## Running it
-
-Requirements:
-
-- OMNeT++ 6.x (tested with 6.4.0)
-- INET 4.7.0
-- Python 3
-
-On Windows, use the OMNeT++ Shell (`mingwenv.cmd`).
+With Python 3, run this from the repository root without installing OMNeT++.
 
 ```bash
-# 1. Copy the files into an INET 4.7.0 tree and rebuild INET
-cp -r tsn-frer-reactive-rescheduling/inet/* /path/to/inet-4.7.0/
-cd /path/to/inet-4.7.0 && . setenv && make -j4 MODE=release
+python3 check_video.py
+```
 
-# 2. Get the data set and generate the stream configuration
-cd showcases/tsn/framereplication/avionics
-curl -L -o TSN_Streams.txt https://github.com/ecrtsorg/challenge2025-tsn/raw/HEAD/TSN_Streams.txt
+The script counts the plotted arrivals and estimates the largest gap from the rounded coordinates of Figure 2. This checks consistency with the published chart. For an independent measurement, use the raw vectors from your own completed runs as shown below. The original raw traces are not included.
+
+## Controller design
+
+The [controller](inet/src/inet/linklayer/configurator/gatescheduling/common/ReactiveGateScheduleConfigurator.cc) extends INET’s `EagerGateScheduleConfigurator`. It measures topology extraction, routing and Qbv scheduling with `std::chrono`. Since event processing does not advance the simulation clock, the model explicitly adds that elapsed time before deployment.
+
+1. When `ScenarioManager` triggers reconfiguration, exclude disabled links and identify affected single-path streams.
+2. Preserve unaffected stream offsets. Find replacement routes and greedily place all instances of each rerouted stream across the cycle. Reject a rerouted stream if no zero-wait placement fits.
+3. Update forwarding tables, gate control lists and source offsets on a cycle boundary. The protected video keeps its existing schedule.
+
+The 6.4 ms cycle is the least common multiple of the stream periods. The model uses one gated FIFO per output port. All streams use gate 0 and PCP 0, so equal-priority ties are resolved by period and name. The scheduler checks conflicts across the cycle boundary and reserves a single window on the shared source hop before replication.
+
+## Reproduce the simulation
+
+Use a configured OMNeT++ 6.4.0 environment, a clean INET 4.7.0 source tree, Python 3 and Bash. On Windows use the OMNeT++ Shell. Start in the cloned `tsn-frer` directory. The copy step adds the project files to INET. Set `INET_ROOT` to your own absolute path.
+
+```bash
+PROJECT_ROOT="$PWD"
+INET_ROOT="/path/to/inet-4.7.0"
+test -f "$INET_ROOT/setenv" && cp -R "$PROJECT_ROOT/inet/." "$INET_ROOT/" &&
+  cd "$INET_ROOT" && . ./setenv && make -j4 MODE=release
+```
+
+After a successful build, generate the configuration from the [Thales dataset](https://github.com/ecrtsorg/challenge2025-tsn) and run the comparison in the same shell.
+
+```bash
+cd "$INET_ROOT/showcases/tsn/framereplication/avionics"
+curl -fL https://github.com/ecrtsorg/challenge2025-tsn/raw/HEAD/TSN_Streams.txt -o TSN_Streams.txt
 python3 convert.py
-
-# 3. Run: in the GUI (choose a config), or on the command line
-inet -u Qtenv
-inet -u Cmdenv -c Reactive          # about 3 min for 0.5 s of simulated time
+inet -u Cmdenv -c Reactive
 inet -u Cmdenv -c FrerReactive
-
-# 4. Analyse a run
-python3 analyze_avionics.py "results/Reactive-#0.vec" 0.1 \
-    $(grep deployTime "results/Reactive-#0.sca" | awk '{print $4}')
 ```
 
-The CNC prints its work to the console:
-
-- computation time per phase
-- number of rerouted and rejected flows
-- deployment time
-
-The computation time depends on the machine, so expected values vary by a few milliseconds from run to run.
-
-**Video evaluation** (optional) needs ffmpeg with libx264. Use the 640×360 Big Buck Bunny clip, starting at 38 s:
+Expect 242 streams including the camera. For a visual walkthrough use `inet -u Qtenv -c FrerReactive`. Other configurations are `Healthy` (no failure), `ReconfigNoFault` (redeploy without failure) and `Timing` (30 controller measurements).
 
 ```bash
-cd video
-python3 trace_video.py big_buck_bunny.mp4 38 175.6   # applies the measured 175.6 ms outage
+python3 "$PROJECT_ROOT/check_video.py" --vec \
+  "results/Reactive-#0.vec" "results/FrerReactive-#0.vec"
+
+for config in Reactive FrerReactive; do
+  base="results/$config-#0"
+  deploy=$(awk '$1=="scalar" && $3=="deployTime" {print $4; exit}' "$base.sca")
+  if [ -n "$deploy" ]; then
+    python3 analyze_avionics.py "$base.vec" 0.1 "$deploy"
+  else
+    echo "Missing deployment time in $base.sca"
+  fi
+done
 ```
 
-## Repository layout
+The quick check assumes one completed 0.5 s run per vector and 1,250 packets sent. For a different known count, pass `--sent N`. The [full analysis](inet/showcases/tsn/framereplication/avionics/analyze_avionics.py) also covers latency, jitter and deadline checks. Compare the trends across machines. The reported 30-run timing experiment ranged from 173.5 to 359.3 ms (median 199.1 ms).
 
-```
-inet/                                  files to copy into an INET 4.7.0 tree
-  src/inet/linklayer/configurator/gatescheduling/common/
-    ReactiveGateScheduleConfigurator.{ned,h,cc}    the CNC module
-  showcases/tsn/framereplication/avionics/
-    AvionicsNetwork.ned                network (generated by convert.py)
-    omnetpp.ini                        scenarios
-    convert.py                         data set -> INET configuration
-    analyze_avionics.py                result analysis
-video/                                 trace-driven video evaluation
-docs/
-  report_tr.pdf                        project report (IEEE format, Turkish)
-  figures/  media/
+## How the outage affected H.264 video
+
+A [separate experiment](video/) applied the measured 175.6 ms loss interval to an encoded 24 fps clip. OMNeT++ carried synthetic UDP traffic. Only the duration of the interruption was transferred to the clip.
+
+With a two-second GOP, loss at a key frame affected 41 frames (about 1.7 s), including 15 frozen frames. Loss between key frames affected 18 frames (0.75 s). The experiment classified frames below 35 dB PSNR as degraded. The affected interval includes visual corruption as well as freezing.
+
+For the video step, install NumPy and FFmpeg with libx264, then supply a local copy of the 640×360 source.
+
+```bash
+cd "$PROJECT_ROOT/video"
+python3 trace_video.py /path/to/big_buck_bunny.mp4 38 175.6
 ```
 
-## Assumptions and limitations
+## Scope and contributions
 
-- **Optimistic for the reactive approach.** Failure detection and the transfer of GCLs to the switches take zero time. With IEEE 802.1ag CFM, detection would add about 11.7 ms; the `failureDetectionTime` parameter exists to try this.
-- **Desktop machine.** The computation time was measured on a desktop PC; an embedded CNC would likely be slower.
-- **Greedy scheduling.** Flows are placed one by one, which does not guarantee an optimal schedule. All flows could be placed for this failure.
-- **One failure scenario.** Only one link failure was studied, and it is one that FRER can protect. A failure on the hops shared by both paths (camera–SW2, SW4–monitor) would defeat FRER. FRER is applied to the video only.
-- **Short simulation.** 0.5 s of simulated time covers about 34 gate cycles after recovery. Time synchronisation is ideal (no gPTP).
+This graduate project models a single internal link failure with ideal clock alignment, immediate failure notification and zero control-message transfer delay. The 40.6 µs baseline video latency and zero measured jitter describe this simulated workload. The controller timings come from a desktop CPU. The greedy schedule has no optimality guarantee.
 
-## Background
+I selected the comparison, defined the failure scenario and timing assumptions, ran the simulations and reviewed the results. Claude assisted extensively with implementation, debugging, literature review, figures and drafting. ChatGPT assisted with editing and the repository documentation and check script. The [report](docs/report_tr.pdf) includes the contribution statement.
 
-- IEEE 802.1CB-2017, Frame Replication and Elimination for Reliability.
-- IEEE 802.1Qbv-2015, Enhancements for Scheduled Traffic.
-- IEEE 802.1Qcc-2018, Stream Reservation Protocol enhancements (centralized configuration).
-- M. Boyer, R. Henia, "Embedded reconfiguration of TSN", ECRTS 2025 Industrial Challenge.
-- Á. Gracia et al., "Embedded reconfiguration of TSN: Dual reconfiguration with dropping and reclaiming", LITES 11(1), 2026.
-- F. Dürr, N. G. Nayak, "No-wait packet scheduling for IEEE time-sensitive networks (TSN)", RTNS 2016.
-- J. Klaue, B. Rathke, A. Wolisz, "EvalVid – A framework for video transmission and quality evaluation", 2003.
+**References and licensing.** [ECRTS dataset](https://github.com/ecrtsorg/challenge2025-tsn) · [Related rescheduling study](https://doi.org/10.4230/LITES.11.1.2) · [Code license](LICENSE) (LGPL-3.0-or-later). Video source: [Big Buck Bunny](https://www.bigbuckbunny.org/), © 2008 Blender Foundation, [CC BY 3.0](https://creativecommons.org/licenses/by/3.0/).
 
-## About
+## Türkçe özet
 
-This was a graduate term project in real-time communications (December 2026). The full write-up is in [`docs/report_tr.pdf`](docs/report_tr.pdf) (Turkish).
+Bu çalışmada, aviyonik bir TSN ağında hat koptuğunda kamera akışının merkezi denetleyiciyi beklemeden sürüp süremeyeceğini inceledim. Tek yollu senaryoda alıcıya 175,6 ms boyunca yeni paket ulaşmadı. FRER ile 1.250 paketin tamamı ulaştı. Bunun için ikinci yolun iki bağlantısında ayrı ayrı yaklaşık 25,1 Mb/s ek kapasite kullanıldı.
 
-**Contributions:**
-
-- **Mine:** problem definition, scenario design and the main design decisions:
-  - Qbv in both scenarios
-  - measured instead of assumed delays
-  - no SAT/ILP solver
-  - a published data set
-  - a single-failure scope
-
-  I also ran the simulations and checked the results.
-- **Claude (Anthropic), an AI coding assistant:** wrote the code under my direction.
-
-**Licenses:**
-
-- **Code:** LGPL-3.0-or-later, as a derivative of INET (see `LICENSE`).
-- **Data set:** not included; it is downloaded from its source.
-- **Video:** "Big Buck Bunny" © 2008 Blender Foundation, CC BY 3.0.
-
-### Türkçe özet
-
-Gerçek bir aviyonik TSN ağında (ECRTS 2025 veri seti) bir hat koptuğunda video akışının nasıl etkilendiği OMNeT++/INET ile incelendi. İki çözüm karşılaştırıldı:
-
-- **FRER (yedek yol):** Video hiç kesilmedi. Bedeli, yedek yolun iki hattında 25 Mbps ek trafik.
-- **Reaktif CNC:** Kesinti, CNC'nin ölçülen hesaplama süresi kadar (yaklaşık 175 ms) sürdü. Bu kesinti, gerçek bir videoda 1,7 saniyeye kadar görüntü bozulmasına yol açtı.
