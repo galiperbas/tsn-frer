@@ -1,0 +1,47 @@
+[
+ {
+  "name": "gop2s",
+  "t0": 9.0,
+  "outage_ms": 175.6,
+  "packets_total": 5754,
+  "packets_lost": 50,
+  "bad_frames": 18,
+  "frozen_frames": 5,
+  "disturbed_s": 0.75,
+  "first_bad_s": 8.958,
+  "last_bad_s": 9.667,
+  "min_psnr_db": 33.1,
+  "frer_lost": 0,
+  "frer_bad_frames": 0
+ },
+ {
+  "name": "gop2s",
+  "t0": 8.0,
+  "outage_ms": 175.6,
+  "packets_total": 5754,
+  "packets_lost": 51,
+  "bad_frames": 41,
+  "frozen_frames": 15,
+  "disturbed_s": 1.708,
+  "first_bad_s": 8.0,
+  "last_bad_s": 9.667,
+  "min_psnr_db": 20.0,
+  "frer_lost": 0,
+  "frer_bad_frames": 0
+ },
+ {
+  "name": "intra",
+  "t0": 9.0,
+  "outage_ms": 175.6,
+  "packets_total": 22157,
+  "packets_lost": 194,
+  "bad_frames": 3,
+  "frozen_frames": 5,
+  "disturbed_s": 0.125,
+  "first_bad_s": 9.083,
+  "last_bad_s": 9.167,
+  "min_psnr_db": 31.8,
+  "frer_lost": 0,
+  "frer_bad_frames": 0
+ }
+]
